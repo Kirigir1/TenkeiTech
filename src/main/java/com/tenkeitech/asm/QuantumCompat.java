@@ -16,6 +16,7 @@ import org.apache.logging.log4j.LogManager;
 import org.spongepowered.asm.lib.ClassReader;
 import org.spongepowered.asm.lib.Opcodes;
 import org.spongepowered.asm.lib.tree.ClassNode;
+import org.spongepowered.asm.lib.tree.LdcInsnNode;
 import org.spongepowered.asm.lib.tree.MethodInsnNode;
 import org.spongepowered.asm.lib.tree.MethodNode;
 
@@ -99,31 +100,83 @@ public final class QuantumCompat {
                     + root
                     + "platform/ae2/crafting/ICraftingProvider;)Z");
             contract.pushSite(executor, "executeCrafting");
-            String dispatchMixin = ecoNativeDispatchMixin(contract, root + "platform/ae2/");
+            String[] dispatchMixins = ecoDispatchMixins(contract, root);
             Collections.addAll(
                 mixins,
                 "eco.ECONativeCpuMixin",
                 "eco.ECOCraftingCPUMixin",
                 "eco.ECODispatchAccountingMixin",
-                dispatchMixin,
                 "eco.ECOVanillaExecutorMixin");
+            Collections.addAll(mixins, dispatchMixins);
         });
     }
 
-    private static String ecoNativeDispatchMixin(Contract contract, String platform) {
-        String provider = platform + "crafting/NativeCraftingProvider";
-        String batch = platform + "crafting/ECONativeBatchDispatch";
+    private static String[] ecoDispatchMixins(Contract contract, String root) {
+        String platform = root + "platform/ae2/crafting/";
+        String execution = root + "crafting/execution/";
+        String provider = platform + "NativeCraftingProvider";
+        String batch = platform + "ECONativeBatchDispatch";
+        String ramp = batch + "$Ramp";
+        String counters = "[L" + root + "platform/ae2/key/KeyCounter;";
         String push = "(L" + MEDIUM + ";L" + CRAFT + "ICraftingPatternDetails;Lappeng/util/inv/MEInventoryCrafting;)Z";
         int direct = contract
             .countCalls(provider, "pushPattern", null, Opcodes.INVOKEINTERFACE, MEDIUM, "pushPattern", PUSH);
         int delegated = contract.countCalls(provider, "pushPattern", null, Opcodes.INVOKESTATIC, batch, "push", push);
-        if (direct == 1 && delegated == 0) return "eco.ECONativeProviderMixin";
-        if (direct == 0 && delegated == 1) {
-            contract.staticMethod(batch, "push", push);
-            contract.callSite(batch, "push", push, Opcodes.INVOKEINTERFACE, MEDIUM, "pushPattern", PUSH);
-            return "eco.ECONativeBatchDispatchMixin";
-        }
-        throw new IllegalStateException("changed call site: " + provider + ".pushPattern");
+        if (direct == 1 && delegated == 0) return new String[] { "eco.ECONativeProviderMixin" };
+        if (direct != 0 || delegated != 1)
+            throw new IllegalStateException("changed call site: " + provider + ".pushPattern");
+        contract.staticMethod(batch, "push", push);
+        contract.callSite(batch, "push", push, Opcodes.INVOKEINTERFACE, MEDIUM, "pushPattern", PUSH);
+        contract.staticMethod(batch, "copyLimit", "(" + counters + ")J");
+        contract.longConstants(batch, "copyLimit", "(" + counters + ")J", 16_384L, 1);
+        contract.method(provider, "nativeMedium", "()L" + MEDIUM + ";", true);
+        contract.method(ramp, "begin", "(JZ)J", true);
+        contract.instanceField(ramp, "limited", "Z");
+        contract.instanceField(ramp, "nextGrowTick", "J");
+        contract.method(ramp, "offer", "(J)J", true);
+        String record = "(JL" + batch + "$Visit;J)Z";
+        contract.method(ramp, "record", record, true);
+        contract.longConstants(ramp, "begin", "(JZ)J", 16_384L, 2);
+        contract.longConstants(ramp, "offer", "(J)J", 16_384L, 1);
+        contract.longConstants(ramp, "record", record, 16_384L, 2);
+        contract.method(
+            execution + "ECOProcessingPatternDispatcher",
+            "tryScaledDispatch",
+            "(L" + execution
+                + "ECOCraftingDispatchRequest;L"
+                + platform
+                + "ICraftingProvider;L"
+                + execution
+                + "ECOBatchDispatchPlanning$Prepared;JL"
+                + execution
+                + "ECOProcessingPatternDispatcher$ProbeState;L"
+                + execution
+                + "ECOCraftingDispatchBudget;DL"
+                + AE
+                + "api/networking/energy/IEnergyGrid;Ljava/util/function/Consumer;L"
+                + execution
+                + "ECOCraftingProviderDispatcher$ECOCraftingNormalPush;)L"
+                + execution
+                + "ECOCraftingDispatchResult;",
+            false);
+        contract.method(
+            execution + "ECOVanillaCraftingExecutor",
+            "tryBatchPush",
+            "(L" + execution
+                + "ExecutingCraftingJob;L"
+                + platform
+                + "NativePatternDetails;L"
+                + MEDIUM
+                + ";L"
+                + ramp
+                + ";JJL"
+                + AE
+                + "api/networking/energy/IEnergyGrid;L"
+                + AE
+                + "me/cache/CraftingGridCache;Lnet/minecraft/world/World;)J",
+            false);
+        return new String[] { "eco.ECONativeBatchDispatchMixin", "eco.ECONativeBatchRampMixin",
+            "eco.ECONativeBatchProviderMixin", "eco.ECOProcessingBatchMixin", "eco.ECOVanillaBatchMixin" };
     }
 
     public static boolean supportsGTNL() {
@@ -183,6 +236,12 @@ public final class QuantumCompat {
             throw new IllegalStateException("missing static method: " + owner + "." + name + descriptor);
         }
 
+        void instanceField(String owner, String name, String descriptor) {
+            for (var field : node(owner).fields) if (name.equals(field.name) && descriptor.equals(field.desc)
+                && (field.access & Opcodes.ACC_STATIC) == 0) return;
+            throw new IllegalStateException("missing field: " + owner + "." + name);
+        }
+
         void pushSite(String owner, String caller) {
             callSite(owner, caller, null, Opcodes.INVOKEINTERFACE, MEDIUM, "pushPattern", PUSH);
         }
@@ -205,6 +264,17 @@ public final class QuantumCompat {
                             && targetDescriptor.equals(call.desc)) sites++;
                 }
             return sites;
+        }
+
+        void longConstants(String owner, String name, String descriptor, long value, int expected) {
+            int count = 0;
+            for (MethodNode method : node(owner).methods)
+                if (name.equals(method.name) && descriptor.equals(method.desc)) {
+                    for (var instruction : method.instructions.toArray())
+                        if (instruction instanceof LdcInsnNode constant && Long.valueOf(value)
+                            .equals(constant.cst)) count++;
+                }
+            if (count != expected) throw new IllegalStateException("changed batch limit: " + owner + "." + name);
         }
     }
 }
