@@ -53,7 +53,6 @@ import cpw.mods.fml.relauncher.Side;
 import cpw.mods.fml.relauncher.SideOnly;
 import gregtech.api.interfaces.tileentity.IGregTechTileEntity;
 import gregtech.api.metatileentity.implementations.MTEHatch;
-import gregtech.api.metatileentity.implementations.MTETieredMachineBlock;
 import gregtech.common.modularui2.panel.GTPopUpPanel;
 
 /** Adds a wireless network management page to supported GT ME hatch GUIs. */
@@ -73,10 +72,10 @@ public final class WirelessMeHatchGuiSupport {
 
     private WirelessMeHatchGuiSupport() {}
 
-    /** Mixin entry for fixed GT5U ME hatch GUIs which do not already provide TenkeiTech's side dock. */
-    public static void attachDefaultSideDock(MTETieredMachineBlock machine, ModularPanel mainPanel,
-        PanelSyncManager syncManager) {
+    /** Mixin entry for ME hatch GUIs which do not already provide TenkeiTech's side dock. */
+    public static void attachDefaultSideDock(Object machine, ModularPanel mainPanel, PanelSyncManager syncManager) {
         if (!isSupportedMeHatch(machine) || machine instanceof MTESuperCraftingInputME) return;
+        if (syncManager.findPanelHandlerNullable(DEFAULT_SIDE_DOCK_PANEL) != null) return;
         MTEHatch hatch = (MTEHatch) machine;
         IPanelHandler sideDock = syncManager.syncedPanel(
             DEFAULT_SIDE_DOCK_PANEL,

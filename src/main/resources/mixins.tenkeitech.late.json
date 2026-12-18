@@ -37,6 +37,7 @@
     "ae2.GridNodeWirelessChannelMixin",
     "gt5u.EyeOfHarmonyMixin",
     "gt5u.MTETieredMachineBlockBaseGuiMixin",
+    "modularui.AbstractUIFactoryMixin",
     "wildcardpattern.WildcardPatternGeneratorInvoker",
     "wildcardpattern.WildcardPatternCircuitMixin",
     "wildcardpattern.WildcardPatternItemMixin"
